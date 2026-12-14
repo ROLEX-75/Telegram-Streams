@@ -14,3 +14,6 @@ config.env
 
 # AI agent configuration
 .agents/
+
+# Local Cloudflare Worker (kept private)
+CloudflareWorker/

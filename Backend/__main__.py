@@ -43,7 +43,16 @@ async def start_services():
         await db.reload_extra_databases(SettingsManager.current().extra_databases)
         await asyncio.sleep(0.5)
 
-        await StreamBot.start()
+        while True:
+            try:
+                await StreamBot.start()
+                break
+            except Exception as fw:
+                wait_sec = getattr(fw, "value", None)
+                if wait_sec is None:
+                    raise
+                LOGGER.warning(f"StreamBot FloodWait during startup: sleeping {wait_sec + 2}s...")
+                await asyncio.sleep(int(wait_sec) + 2)
         StreamBot.username = StreamBot.me.username
         LOGGER.info(f"Bot Client : [@{StreamBot.username}]")
         await asyncio.sleep(1.2)

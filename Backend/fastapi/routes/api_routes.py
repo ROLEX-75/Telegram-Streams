@@ -1,5 +1,5 @@
 import asyncio
-import asyncio
+import hmac
 import json
 import os
 import random
@@ -1247,6 +1247,14 @@ async def get_settings_api() -> dict:
 
 async def update_settings_api(payload: dict) -> dict:
 
+    if "cf_worker_url" in payload:
+        cf_url = str(payload["cf_worker_url"] or "").strip().rstrip("/")
+        if cf_url and not cf_url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="'cf_worker_url' must start with http:// or https://")
+        payload["cf_worker_url"] = cf_url
+    if "cf_stream_secret" in payload:
+        payload["cf_stream_secret"] = str(payload["cf_stream_secret"] or "").strip()
+
     #----- Empty password string means leave it unchanged
     if "admin_password" in payload and not str(payload["admin_password"]).strip():
         del payload["admin_password"]
@@ -1551,3 +1559,97 @@ async def _perform_restart(delay: float = 1.0) -> None:
 async def restart_app_api() -> dict:
     asyncio.create_task(_perform_restart())
     return {"status": "success", "message": "Restart initiated — the server will be back shortly."}
+
+
+async def cf_worker_config_api(request: Request) -> dict:
+    """Return Telegram bot credentials and active access tokens to the Cloudflare Worker."""
+    settings = SettingsManager.current()
+    secret = settings.cf_stream_secret
+    if not secret:
+        raise HTTPException(status_code=503, detail="Cloudflare Stream Secret is not configured.")
+
+    auth_header = request.headers.get("Authorization", "")
+    provided = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    if not provided:
+        provided = request.headers.get("X-Stream-Secret", "").strip()
+
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), secret.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    from Backend.config import Telegram
+    from Backend.pyrofork.bot import StreamBot, client_dc_map, multi_clients
+
+    bot_tokens: list[str] = []
+    if Telegram.BOT_TOKEN:
+        bot_tokens.append(Telegram.BOT_TOKEN)
+    for tok in settings.multi_tokens:
+        if tok and tok not in bot_tokens:
+            bot_tokens.append(tok)
+
+    bot_dcs = [client_dc_map.get(i) for i in range(len(bot_tokens))]
+
+    bot_chat_hashes: dict[str, dict[str, str]] = {}
+    for idx in range(len(bot_tokens)):
+        client = multi_clients.get(idx)
+        if not client:
+            continue
+        hashes: dict[str, str] = {}
+        for ch in settings.auth_channels:
+            try:
+                cid = int(ch)
+                peer = await client.resolve_peer(cid)
+                if hasattr(peer, "access_hash"):
+                    raw_id = str(cid)[4:] if str(cid).startswith("-100") else str(abs(cid))
+                    hashes[raw_id] = str(peer.access_hash)
+            except Exception:
+                pass
+        bot_chat_hashes[str(idx)] = hashes
+
+    active_tokens: list[str] = []
+    try:
+        for t in await db.get_all_api_tokens():
+            tok_str = t.get("token")
+            if tok_str:
+                active_tokens.append(tok_str)
+    except Exception as exc:
+        LOGGER.warning(f"cf_worker_config_api: failed to load API tokens: {exc}")
+
+    return {
+        "api_id": Telegram.API_ID,
+        "api_hash": Telegram.API_HASH,
+        "bot_tokens": bot_tokens,
+        "bot_dcs": bot_dcs,
+        "bot_chat_hashes": bot_chat_hashes,
+        "tokens": active_tokens,
+        "base_url": settings.base_url,
+    }
+
+
+async def cf_worker_resolve_api(request: Request, chat_id: str, bot_index: int = 0) -> dict:
+    """Resolve channel access_hash for a specific bot client when not in auth_channels."""
+    settings = SettingsManager.current()
+    secret = settings.cf_stream_secret
+    if not secret:
+        raise HTTPException(status_code=503, detail="Cloudflare Stream Secret is not configured.")
+
+    auth_header = request.headers.get("Authorization", "")
+    provided = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    if not provided:
+        provided = request.headers.get("X-Stream-Secret", "").strip()
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), secret.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    from Backend.pyrofork.bot import StreamBot, multi_clients
+
+    client = multi_clients.get(bot_index) or StreamBot
+    try:
+        raw_cid = int(chat_id)
+        cid = int(f"-100{raw_cid}") if raw_cid > 0 else raw_cid
+        peer = await client.resolve_peer(cid)
+        if not hasattr(peer, "access_hash"):
+            raise HTTPException(status_code=404, detail="Peer is not a channel")
+        return {"chat_id": str(abs(raw_cid)), "access_hash": str(peer.access_hash)}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Could not resolve chat: {exc}")

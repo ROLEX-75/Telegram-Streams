@@ -1,10 +1,15 @@
+import asyncio
 import math
+import time
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import Request
 
 from Backend.helper.custom_dl import ByteStreamer
 from Backend.logger import LOGGER
+
+_VIRTUAL_PARTS_CACHE: Dict[tuple, Tuple[List[Dict], int, float]] = {}
+_VIRTUAL_PARTS_TTL = 600
 
 
 #----- Fetch metadata for each split part and compute cumulative offsets -> (parts, total_size)
@@ -13,16 +18,27 @@ async def resolve_virtual_parts(
     streamer: ByteStreamer,
     prefix_100: bool = True,
 ) -> Tuple[List[Dict], int]:
-    parts: List[Dict] = []
-    cum = 0
-    for idx, p in enumerate(parts_payload):
+    cache_key = (tuple((int(p["chat_id"]), int(p["msg_id"])) for p in parts_payload), prefix_100)
+    now = time.time()
+    cached = _VIRTUAL_PARTS_CACHE.get(cache_key)
+    if cached and now < cached[2]:
+        return cached[0], cached[1]
+
+    async def _fetch_one(idx: int, p: dict):
         raw_chat = int(p["chat_id"])
         chat_id = int(f"-100{raw_chat}") if prefix_100 and raw_chat > 0 else raw_chat
         msg_id = int(p["msg_id"])
-        try:
-            file_id = await streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
-        except Exception:
-            return [], 0
+        file_id = await streamer.get_file_properties(chat_id=chat_id, message_id=msg_id)
+        return idx, chat_id, msg_id, file_id
+
+    try:
+        fetched = await asyncio.gather(*[_fetch_one(idx, p) for idx, p in enumerate(parts_payload)])
+    except Exception:
+        return [], 0
+
+    parts: List[Dict] = []
+    cum = 0
+    for idx, chat_id, msg_id, file_id in fetched:
         size = file_id.file_size or 0
         parts.append({
             "index": idx,
@@ -34,6 +50,10 @@ async def resolve_virtual_parts(
             "cum_start": cum,
         })
         cum += size
+
+    if len(_VIRTUAL_PARTS_CACHE) > 500:
+        _VIRTUAL_PARTS_CACHE.clear()
+    _VIRTUAL_PARTS_CACHE[cache_key] = (parts, cum, now + _VIRTUAL_PARTS_TTL)
     return parts, cum
 
 
@@ -71,7 +91,7 @@ async def virtual_stream_generator(
         offset = local_start - (local_start % chunk_size)
         first_part_cut = local_start - offset
         last_part_cut = (local_end % chunk_size) + 1
-        part_count = math.ceil(local_end / chunk_size) - math.floor(offset / chunk_size)
+        part_count = (local_end // chunk_size) - (offset // chunk_size) + 1
 
         body_gen = await streamer.prefetch_stream(
             file_id=part["file_id"],

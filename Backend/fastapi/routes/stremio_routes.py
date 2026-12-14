@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -31,6 +33,27 @@ PAGE_SIZE = 15
 _membership_cache: dict = {}
 _MEMBERSHIP_TTL = 60
 _MEMBERSHIP_CACHE_MAX = 5000
+_CF_LINK_TTL_SECONDS = 48 * 3600
+
+
+def _build_stream_urls(token: str, file_id: str, filename: str = "video.mkv") -> tuple[str, Optional[str]]:
+    """Return (direct_url, proxy_url) where proxy_url prefers the signed Cloudflare Worker."""
+    settings = SettingsManager.current()
+    direct_url = f"{settings.base_url}/dl/{token}/{file_id}/{filename}"
+
+    if settings.cf_worker_url and settings.cf_stream_secret:
+        exp = int(time.time()) + _CF_LINK_TTL_SECONDS
+        sig = hmac.new(
+            settings.cf_stream_secret.encode("utf-8"),
+            f"/dl/{token}/{file_id}:{exp}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:32]
+        return direct_url, f"{settings.cf_worker_url}/dl/{token}/{file_id}/{filename}?e={exp}&s={sig}"
+
+    if settings.http_proxy_url:
+        return direct_url, f"{settings.http_proxy_url}{direct_url}"
+
+    return direct_url, None
 
 
 def invalidate_membership_cache(user_id: int | None = None) -> None:
@@ -507,9 +530,13 @@ async def _global_streams_for(token: str, imdb_id: str, media_type: str, season_
         if is_split:
             kind = "zip parts" if r.get("is_zip") else "parts"
             stream_title += f" 📦 • {r.get('part_count', 0)} {kind}"
-        url = f"{SettingsManager.current().base_url}/dl/{token}/{r['token']}/{quote(r['title'])}"
+        direct_url, proxy_url = _build_stream_urls(token, r["token"], quote(r["title"]))
         size_bytes = parse_size_to_bytes(r.get("size", ""))
-        streams.append({"name": stream_name, "title": stream_title, "url": url, "size_bytes": size_bytes})
+        if SettingsManager.current().show_proxy_and_non_proxy_both and proxy_url:
+            streams.append({"name": f"{stream_name} (Proxy)", "title": stream_title, "url": proxy_url, "size_bytes": size_bytes})
+            streams.append({"name": f"{stream_name} (Direct)", "title": stream_title, "url": direct_url, "size_bytes": size_bytes})
+        else:
+            streams.append({"name": stream_name, "title": stream_title, "url": proxy_url or direct_url, "size_bytes": size_bytes})
     return streams
 
 
@@ -631,8 +658,10 @@ async def get_streams(
                     filename, quality_str, size, is_split=is_split, split_count=split_count
                 )
 
-                original_url = f"{SettingsManager.current().base_url}/dl/{token}/{quality.get('id')}/video.mkv"
-                proxy_url = f"{SettingsManager.current().http_proxy_url}{original_url}" if SettingsManager.current().http_proxy_url else None
+                clean_name = strip_part_suffix(filename.replace("/", " ").strip()) or "video.mkv"
+                if "." not in clean_name:
+                    clean_name = f"{clean_name}.mkv"
+                original_url, proxy_url = _build_stream_urls(token, quality.get("id"), quote(clean_name))
 
                 if SettingsManager.current().show_proxy_and_non_proxy_both and proxy_url:
                     streams.append({

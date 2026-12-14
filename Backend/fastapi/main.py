@@ -15,6 +15,8 @@ from Backend.fastapi.routes.api_routes import (
     auto_catalog_sync_status_api,
     auto_sync_custom_catalogs_api,
     cancel_dbcheck_api,
+    cf_worker_config_api,
+    cf_worker_resolve_api,
     cancel_scan_api,
     clear_cache_api,
     clear_stream_analytics_api,
@@ -149,6 +151,14 @@ async def public_status(request: Request):
 @app.get("/stremio", response_class=HTMLResponse)
 async def stremio_guide(request: Request):
     return await stremio_guide_page(request)
+
+@app.get("/api/cf-worker/config")
+async def cf_worker_config(request: Request):
+    return await cf_worker_config_api(request)
+
+@app.get("/api/cf-worker/resolve")
+async def cf_worker_resolve(request: Request, chat_id: str = Query(...), bot_index: int = Query(0)):
+    return await cf_worker_resolve_api(request, chat_id, bot_index)
 
 
 #----- Protected routes (authentication required)

@@ -25,6 +25,8 @@ _DEFAULTS: Dict[str, Any] = {
     "payment_instructions": "",
     "payment_qr_url": "",
     "http_proxy_url": "",
+    "cf_worker_url": "",
+    "cf_stream_secret": "",
     "show_proxy_and_non_proxy_both": False,
     "multi_tokens": [],
     "extra_databases": [],
@@ -135,6 +137,14 @@ class Settings:
     @property
     def http_proxy_url(self) -> str:
         return str(self._d.get("http_proxy_url") or "")
+
+    @property
+    def cf_worker_url(self) -> str:
+        return str(self._d.get("cf_worker_url") or "").strip().rstrip("/")
+
+    @property
+    def cf_stream_secret(self) -> str:
+        return str(self._d.get("cf_stream_secret") or "").strip()
 
     @property
     def payment_instructions(self) -> str:
@@ -274,7 +284,7 @@ class SettingsManager:
             results["auth_channels"] = f"{len(new_channels)} channel(s) saved"
 
         #----- Proxy settings changed
-        proxy_keys = {"http_proxy_url", "show_proxy_and_non_proxy_both"}
+        proxy_keys = {"http_proxy_url", "cf_worker_url", "cf_stream_secret", "show_proxy_and_non_proxy_both"}
         if any(old.get(k) != new.get(k) for k in proxy_keys):
             results["proxy"] = "updated — applies to next outbound request"
 

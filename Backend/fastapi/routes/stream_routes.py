@@ -16,6 +16,7 @@ from Backend import db
 from Backend.fastapi.security.tokens import verify_token
 from Backend.helper.custom_dl import ACTIVE_STREAMS, RECENT_STREAMS, ByteStreamer
 from Backend.helper.encrypt import decode_string
+from Backend.helper.split_files import strip_part_suffix
 from Backend.helper.utils import track_usage
 from Backend.helper.virtual_dl import resolve_virtual_parts, virtual_stream_generator
 from Backend.helper.zip_stream import resolve_zip_entry
@@ -37,6 +38,9 @@ _rr_counter: int = 0
 
 _title_cache: Dict[str, tuple] = {}
 _TITLE_CACHE_TTL = 300
+_zip_magic_cache: Dict[str, bool] = {}
+_zip_entry_cache: Dict[str, tuple] = {}
+_ZIP_META_TTL = 600
 
 
 #----- Recursively convert non-JSON-native containers to serializable forms
@@ -345,13 +349,21 @@ async def virtual_media_streamer(request: Request, parts_payload: list, token: s
         raise HTTPException(status_code=404, detail="Split media parts not found")
 
 
-    try:
-        header_sample = await _read_virtual_range(parts, 0, 4, streamer, request, index, 1, 1)
-        if header_sample == b"PK\x03\x04":
-            LOGGER.info(f"Magic header PK\\x03\\x04 detected for {parts[0].get('file_name')}! Routing to ZIP streamer.")
-            return await db_zip_media_streamer(request, parts_payload, token, token_data, stream_id_hash)
-    except Exception as e:
-        LOGGER.warning(f"Could not read magic header for ZIP auto-detect: {e}")
+    is_zip = _zip_magic_cache.get(stream_id_hash) if stream_id_hash else None
+    if is_zip is None:
+        try:
+            header_sample = await _read_virtual_range(parts, 0, 4, streamer, request, index, 1, 1)
+            is_zip = (header_sample == b"PK\x03\x04")
+            if stream_id_hash:
+                if len(_zip_magic_cache) > 500:
+                    _zip_magic_cache.clear()
+                _zip_magic_cache[stream_id_hash] = is_zip
+        except Exception as e:
+            LOGGER.warning(f"Could not read magic header for ZIP auto-detect: {e}")
+            is_zip = False
+    if is_zip:
+        LOGGER.info(f"Magic header PK\\x03\\x04 detected for {parts[0].get('file_name')}! Routing to ZIP streamer.")
+        return await db_zip_media_streamer(request, parts_payload, token, token_data, stream_id_hash)
 
     range_header = request.headers.get("Range", "")
     start, end = parse_range_header(range_header, file_size)
@@ -375,6 +387,9 @@ async def virtual_media_streamer(request: Request, parts_payload: list, token: s
     asyncio.create_task(track_usage(stream_id, token, token_data))
 
     file_name, mime_type = _resolve_filename_mime(parts[0]["file_id"])
+    file_name = strip_part_suffix(file_name)
+    if mime_type == "application/octet-stream":
+        mime_type = mimetypes.guess_type(file_name)[0] or mime_type
     common_headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
 
     if request.method == "HEAD":
@@ -499,6 +514,9 @@ async def global_virtual_media_streamer(request: Request, parts_payload: list, t
     asyncio.create_task(track_usage(stream_id, token, token_data))
 
     file_name, mime_type = _resolve_filename_mime(parts[0]["file_id"])
+    file_name = strip_part_suffix(file_name)
+    if mime_type == "application/octet-stream":
+        mime_type = mimetypes.guess_type(file_name)[0] or mime_type
     headers, status = _build_stream_headers(mime_type, file_name, req_length, range_header, start, end, file_size)
 
     if request.method == "HEAD":
@@ -545,7 +563,16 @@ async def _zip_media_streamer(request, parts_payload, token, token_data, stream_
     async def _read(off, length):
         return await _read_virtual_range(parts, off, length, streamer, request, client_index, parallelism, prefetch_count)
 
-    entry = await resolve_zip_entry(_read, zip_size)
+    now_ts = time.time()
+    cached_entry = _zip_entry_cache.get(stream_id_hash) if stream_id_hash else None
+    if cached_entry and now_ts < cached_entry[1]:
+        entry = cached_entry[0]
+    else:
+        entry = await resolve_zip_entry(_read, zip_size)
+        if entry and stream_id_hash:
+            if len(_zip_entry_cache) > 500:
+                _zip_entry_cache.clear()
+            _zip_entry_cache[stream_id_hash] = (entry, now_ts + _ZIP_META_TTL)
     LOGGER.info(f"[ZIP_STREAMER] Resolved entry: {entry}")
     if not entry:
         LOGGER.error(f"ZIP Streaming Failed: Unreadable or incomplete archive for stream_id {stream_id_hash}")

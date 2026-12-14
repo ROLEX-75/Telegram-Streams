@@ -539,6 +539,23 @@
                 value="{{ settings.http_proxy_url }}"
                 placeholder="http://user:pass@host:port or leave empty">
         </div>
+        <div style="margin-bottom:1rem">
+            <label class="s-label" for="cf_worker_url">Cloudflare Worker URL (TeleStream)</label>
+            <input type="url" id="cf_worker_url" class="s-input"
+                value="{{ settings.cf_worker_url }}"
+                placeholder="https://your-worker.workers.dev or leave empty">
+        </div>
+        <div style="margin-bottom:1rem">
+            <label class="s-label" for="cf_stream_secret">Cloudflare Stream Secret (STREAM_SECRET)</label>
+            <div style="display:flex;gap:8px;align-items:center">
+                <input type="text" id="cf_stream_secret" class="s-input" style="flex:1"
+                    value="{{ settings.cf_stream_secret }}"
+                    placeholder="Shared 64-char hex secret for Cloudflare Worker">
+                <button type="button" class="btn-outline" onclick="generateCfSecret()" style="white-space:nowrap;padding:0.55rem 0.9rem">
+                    Generate
+                </button>
+            </div>
+        </div>
         <label class="toggle-wrap">
             <input type="checkbox" class="toggle-input" id="show_proxy_and_non_proxy_both"
                 {% if settings.show_proxy_and_non_proxy_both %}checked{% endif %}>
@@ -801,6 +818,8 @@ async function saveSettings() {
         payment_qr_url:                document.getElementById('payment_qr_url').value.trim(),
         approver_ids:                  collectList('approver_ids').map(Number),
         http_proxy_url:                document.getElementById('http_proxy_url').value.trim(),
+        cf_worker_url:                 document.getElementById('cf_worker_url').value.trim(),
+        cf_stream_secret:              document.getElementById('cf_stream_secret').value.trim(),
         show_proxy_and_non_proxy_both: document.getElementById('show_proxy_and_non_proxy_both').checked,
         multi_tokens:                  collectList('multi_tokens'),
         extra_databases:               collectList('extra_databases'),
@@ -888,6 +907,8 @@ function renderSettings(s) {
     document.getElementById('upstream_branch').value = s.upstream_branch || '';
     document.getElementById('subscription_group_id').value = s.subscription_group_id || 0;
     document.getElementById('http_proxy_url').value = s.http_proxy_url || '';
+    document.getElementById('cf_worker_url').value = s.cf_worker_url || '';
+    document.getElementById('cf_stream_secret').value = s.cf_stream_secret || '';
 
     // Auth channels (with per-channel anime checkbox) + other multi-value lists
     rebuildAuthChannels(s.auth_channels, s.anime_channels);
@@ -898,6 +919,12 @@ function renderSettings(s) {
 
     // Databases — needs the live connection-status dot per entry
     rebuildDatabaseList(s.database_list || []);
+}
+
+function generateCfSecret() {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    document.getElementById('cf_stream_secret').value = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
 
 function rebuildSimpleList(containerId, values, inputType) {
