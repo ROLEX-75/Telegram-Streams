@@ -548,11 +548,12 @@
         <div style="margin-bottom:1rem">
             <label class="s-label" for="cf_stream_secret">Cloudflare Stream Secret (STREAM_SECRET)</label>
             <div style="display:flex;gap:8px;align-items:center">
-                <input type="text" id="cf_stream_secret" class="s-input" style="flex:1"
+                <input type="password" id="cf_stream_secret" class="s-input" style="flex:1"
                     value="{{ settings.cf_stream_secret }}"
-                    placeholder="Shared 64-char hex secret for Cloudflare Worker">
-                <button type="button" class="btn-outline" onclick="generateCfSecret()" style="white-space:nowrap;padding:0.55rem 0.9rem">
-                    Generate
+                    autocomplete="off"
+                    placeholder="Shared secret for Cloudflare Worker">
+                <button type="button" class="btn-outline" onclick="toggleCfSecret(this)" title="Show/hide secret" aria-label="Show or hide Cloudflare Stream Secret" style="padding:0.55rem 0.8rem">
+                    <i class="fa-solid fa-eye"></i>
                 </button>
             </div>
         </div>
@@ -921,10 +922,16 @@ function renderSettings(s) {
     rebuildDatabaseList(s.database_list || []);
 }
 
-function generateCfSecret() {
-    const bytes = new Uint8Array(32);
-    crypto.getRandomValues(bytes);
-    document.getElementById('cf_stream_secret').value = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+function toggleCfSecret(btn) {
+    const input = document.getElementById('cf_stream_secret');
+    const icon = btn.querySelector('i');
+    if (input.type === 'password') {
+        input.type = 'text';
+        if (icon) icon.className = 'fa-solid fa-eye-slash';
+    } else {
+        input.type = 'password';
+        if (icon) icon.className = 'fa-solid fa-eye';
+    }
 }
 
 function rebuildSimpleList(containerId, values, inputType) {

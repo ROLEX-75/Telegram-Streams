@@ -1,4 +1,4 @@
-DEFAULT_THEME = "graphite_amber"
+DEFAULT_THEME = "amoled_midnight"
 
 THEMES = {
     "graphite_amber": {
